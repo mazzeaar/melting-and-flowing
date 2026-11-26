@@ -77,7 +77,7 @@ void apply_temperature_brush(Grid& grid, const Eigen::Vector3f& center,
 }
 
 // Value of the cell containing each point (points outside are clamped).
-auto sample_cells(const Grid::Config& cfg, const Eigen::VectorXf& values,
+auto sample_cells(const Grid::Config& cfg, const auto& values,
                   const Eigen::MatrixXf& points) -> std::vector<float> {
     const Eigen::Vector3f min = cfg.min_corner();
     const Eigen::Vector3f h = cfg.cell_size();
@@ -479,7 +479,48 @@ void Visualizer::update_mesh() {
         return;
     }
 
-    polyscope::registerSurfaceMesh("Fluid Surface", vertices, faces);
+    const bool first = !polyscope::hasSurfaceMesh("Fluid Surface");
+    auto* surface =
+        polyscope::registerSurfaceMesh("Fluid Surface", vertices, faces);
+    const auto& grid = snapshot_->grid;
+
+    // Reuse the particle sampler: each vertex reads its containing grid cell.
+    // Named quantities keep their enabled/color settings across reconstruction.
+    const auto add_scalar = [&](const char* name, const auto& values,
+                                polyscope::DataType type =
+                                    polyscope::DataType::STANDARD) {
+        return surface->addVertexScalarQuantity(
+            name, sample_cells(grid.config, values, vertices), type);
+    };
+    auto* temperature = add_scalar("Temperature", grid.temperature);
+    temperature->setMapRange(temperature_range(grid.temperature));
+    if (first) {
+        temperature->setColorMap("coolwarm");
+        temperature->setEnabled(true);
+    }
+    add_scalar("Pressure", grid.pressure, polyscope::DataType::SYMMETRIC);
+    add_scalar("Viscosity", grid.viscosity);
+    add_scalar("Cell State", grid.cell_state, polyscope::DataType::CATEGORICAL);
+
+    std::vector<glm::vec3> velocity(static_cast<std::size_t>(vertices.rows()));
+    const char* components[] = {"Velocity X", "Velocity Y", "Velocity Z"};
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto values = sample_cells(
+            grid.config, snapshot_->velocity.vectors.col(axis), vertices);
+        surface->addVertexScalarQuantity(components[axis], values,
+                                         polyscope::DataType::SYMMETRIC);
+        for (std::size_t p = 0; p < velocity.size(); ++p) {
+            velocity[p][axis] = values[p];
+        }
+    }
+    std::vector<float> speed(velocity.size());
+    for (std::size_t p = 0; p < velocity.size(); ++p) {
+        const auto& v = velocity[p];
+        speed[p] = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    }
+    surface->addVertexScalarQuantity("Speed", speed,
+                                     polyscope::DataType::MAGNITUDE);
+    surface->addVertexVectorQuantity("Velocity", velocity);
 }
 
 void Visualizer::update() {
