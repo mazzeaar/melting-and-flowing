@@ -2,6 +2,7 @@
 #include "core/benchmark.hpp"
 #include "core/exception.hpp"
 #include "core/log.hpp"
+#include "simulation/boundary_conditions.hpp"
 
 void Solver::prepare(Solver::Config cfg) {
     Log("[Solver] Preparing solver");
@@ -60,7 +61,7 @@ auto cfl_dt(const Grid& grid, float cfl) -> float {
         for (int j = 0; j < ex.y(); ++j) {
             for (int i = 0; i < ex.x(); ++i) {
                 const auto state = grid.cell_state[gc.cell(i, j, k)];
-                if (state != CellState::FULL && state != CellState::SURFACE) {
+                if (not boundary::is_liquid(state)) {
                     continue;
                 }
 
