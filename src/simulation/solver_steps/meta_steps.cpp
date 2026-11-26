@@ -50,17 +50,41 @@ void Solver::prepare(Solver::Config cfg) {
 }
 
 auto cfl_dt(const Grid& grid, float cfl) -> float {
-    const auto h = grid.config().cell_size();
+    const auto& gc = grid.config();
+    const auto ex = gc.extents();
+    const auto h = gc.cell_size();
 
-    const auto rate = grid.u.cwiseAbs().maxCoeff() / h.x() +
-                      grid.v.cwiseAbs().maxCoeff() / h.y() +
-                      grid.w.cwiseAbs().maxCoeff() / h.z();
+    float max_rate = 0.0f;
 
-    if (rate == 0.0) {
-        return std::numeric_limits<double>::infinity();
+    for (int k = 0; k < ex.z(); ++k) {
+        for (int j = 0; j < ex.y(); ++j) {
+            for (int i = 0; i < ex.x(); ++i) {
+                const auto state = grid.cell_state[gc.cell(i, j, k)];
+                if (state != CellState::FULL && state != CellState::SURFACE) {
+                    continue;
+                }
+
+                // Both faces bounding this liquid cell; +1 for velocity ghosts.
+                const float u =
+                    std::max(std::abs(grid.u[gc.u(i + 1, j + 1, k + 1)]),
+                             std::abs(grid.u[gc.u(i + 2, j + 1, k + 1)]));
+
+                const float v =
+                    std::max(std::abs(grid.v[gc.v(i + 1, j + 1, k + 1)]),
+                             std::abs(grid.v[gc.v(i + 1, j + 2, k + 1)]));
+
+                const float w =
+                    std::max(std::abs(grid.w[gc.w(i + 1, j + 1, k + 1)]),
+                             std::abs(grid.w[gc.w(i + 1, j + 1, k + 2)]));
+
+                max_rate =
+                    std::max(max_rate, u / h.x() + v / h.y() + w / h.z());
+            }
+        }
     }
 
-    return cfl / rate;
+    return max_rate > 0.0f ? cfl / max_rate
+                           : std::numeric_limits<float>::infinity();
 }
 
 // one full timestep
