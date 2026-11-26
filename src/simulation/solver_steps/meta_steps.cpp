@@ -199,6 +199,8 @@ void Solver::single_step(Solver::Config cfg) {
     // Refresh the liquid region before the next CFL estimate/substep.
     benchmark.tick_cfl("classify_cells");
     classify_cells_from_markers(cfg.grid, cfg.particles);
+    boundary::apply_environment_temperature(
+        cfg.grid, cfg.physics.environment_temperature);
     enforce_velocity_boundaries(cfg.grid);
     benchmark.tock_cfl("classify_cells");
 }

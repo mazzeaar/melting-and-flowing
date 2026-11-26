@@ -26,7 +26,9 @@ void Solver::diffuse_temperature(Config cfg) {
     const float_t ay = dt * thermal_diffusivity / (h.y() * h.y());
     const float_t az = dt * thermal_diffusivity / (h.z() * h.z());
 
-    auto& rhs = grid.t;
+    auto& rhs = buff_mat_cell2;
+    rhs = grid.t;
+    const float_t environment = cfg.physics.environment_temperature;
     temperature_triplets.clear();
 
     for (int k = 0; k < nz; ++k) {
@@ -34,8 +36,17 @@ void Solver::diffuse_temperature(Config cfg) {
             for (int i = 0; i < nx; ++i) {
                 const auto r = gc.cell(i, j, k);
 
-                // solid walls, retain value
-                if (boundary::cell_state(grid, i, j, k) == CellState::SOLID) {
+                const auto state = boundary::cell_state(grid, i, j, k);
+                if (state == CellState::AIR) {
+                    // Prescribed air temperature; eliminate its column from
+                    // liquid rows below to keep the matrix symmetric.
+                    rhs[r] = environment;
+                    temperature_triplets.emplace_back(r, r, 1.f);
+                    continue;
+                }
+
+                // Solid walls retain their temperature and insulate the fluid.
+                if (state == CellState::SOLID) {
                     temperature_triplets.emplace_back(r, r, 1.f);
                     continue;
                 }
@@ -43,13 +54,17 @@ void Solver::diffuse_temperature(Config cfg) {
                 float_t diag = 1.0;
 
                 const auto neighbour = [&](int ni, int nj, int nk, float_t a) {
-                    if (boundary::cell_state(grid, ni, nj, nk) ==
-                        CellState::SOLID) {
-                        return;
-                    }
-                    temperature_triplets.emplace_back(r, gc.cell(ni, nj, nk),
-                                                      -a);
+                    const auto neighbour_state =
+                        boundary::cell_state(grid, ni, nj, nk);
+                    if (neighbour_state == CellState::SOLID) return;
+
                     diag += a;
+                    if (neighbour_state == CellState::AIR) {
+                        rhs[r] += a * environment;
+                    } else {
+                        temperature_triplets.emplace_back(
+                            r, gc.cell(ni, nj, nk), -a);
+                    }
                 };
 
                 // X neighbours

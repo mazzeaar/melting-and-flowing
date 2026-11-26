@@ -70,7 +70,7 @@ class GridStatisticsPanel {
         Group{"Divergence (1/s)", 3, 3},
         Group{"Speed (m/s)", 6, 4},
         Group{"Temperature (K)", 10, 3},
-        Group{"Viscosity (Pa s)", 13, 3},
+        Group{"Viscosity (m^2/s)", 13, 3},
         Group{"Pressure p/rho (m^2/s^2)", 16, 3},
         Group{"Occupied volume estimate (m^3)", 19, 1},
         Group{"Mass estimate (kg)", 20, 1},
@@ -233,7 +233,7 @@ class GridStatisticsPanel {
                     s.rms_divergence);
         ImGui::Text("T: %.4g .. %.4g K (mean %.4g)", s.min_temperature,
                     s.max_temperature, s.mean_temperature);
-        ImGui::Text("eta: %.4g .. %.4g Pa s", s.min_viscosity, s.max_viscosity);
+        ImGui::Text("Viscosity: %.4g .. %.4g m^2/s", s.min_viscosity, s.max_viscosity);
         if (s.invalid_cells != 0) {
             ImGui::TextUnformatted("WARNING: non-finite fluid data!");
             ImGui::Text("%zu cells excluded from field reductions.",

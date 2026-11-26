@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 
+#include "boundary_conditions.hpp"
 #include "core/exception.hpp"
 #include "core/paths.hpp"
 #include "grid.hpp"
@@ -62,6 +63,8 @@ struct Simulation {
         step_count = 0;
 
         classify_cells_from_markers(grid, particles.positions);
+        boundary::apply_environment_temperature(
+            grid, settings.physics.environment_temperature);
         enforce_velocity_boundaries(grid);
 
         solver.prepare(Solver::Config{

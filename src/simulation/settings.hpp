@@ -6,7 +6,7 @@
 struct SimulationSettings {
     struct GridSettings {
         Eigen::Vector3f origin = Eigen::Vector3f::Zero();
-        Eigen::Vector3i cell_counts = Eigen::Vector3i::Constant(32);
+        Eigen::Vector3i cell_counts = Eigen::Vector3i::Constant(20);
         float cell_size = 1.0f / 32.0f;
     } grid;
 
@@ -28,13 +28,17 @@ struct SimulationSettings {
     struct PhysicsSettings {
         float gravity = -9.81f;
         float density = 1000.0f;
-        float diffusivity = 1.4e-7f;
+        // Demonstration defaults for a cold, very viscous material.
+        float diffusivity = 1e-4f;
+        float environment_temperature = 293.15f;  // 20 C, maintained in air
 
-        float reference_temperature = 293.15f;
-        float reference_viscosity = 1e-6f;
-        float thermal_sensitivity = 0.025f;
-        float min_viscosity = 1e-7f;
-        float max_viscosity = 1e-2f;
+        // One viscosity law: nu(T_ref) = nu_ref, clamped to these limits.
+        // The solver uses kinematic viscosity (m^2/s), not dynamic viscosity.
+        float reference_temperature = 333.15f;  // soft at 60 C
+        float reference_viscosity = 1.0f;
+        float thermal_sensitivity = 0.3f;
+        float min_viscosity = 1e-2f;
+        float max_viscosity = 1e4f;
     } physics;
 
     struct InitializationSettings {
