@@ -10,6 +10,10 @@
 #include "core/exception.hpp"
 
 struct Mesh {
+   private:
+    Eigen::MatrixXf original_vertices_;
+
+   public:
     static constexpr auto wn_accuracy = 2.0f;
     static constexpr int taylor_order = 2;
     static constexpr float inside_threshold = 0.5;
@@ -38,37 +42,34 @@ struct Mesh {
     }
 
     void fit_to_box(const Eigen::Vector3f& box_min,
-                    const Eigen::Vector3f& box_max, float padding = 0.4) {
+                    const Eigen::Vector3f& box_max) {
         if (vertices.rows() == 0) {
             throw core::Error("Cannot rescale an empty mesh");
         }
 
-        if (padding < 0.0 || padding >= 0.5) {
-            throw core::Error("Invalid mesh padding");
-        }
-
-        const Eigen::Vector3f mesh_min = vertices.colwise().minCoeff();
-        const Eigen::Vector3f mesh_max = vertices.colwise().maxCoeff();
+        // Every fit starts from the source geometry, even on repeated loads.
+        if (original_vertices_.rows() == 0) original_vertices_ = vertices;
+        const Eigen::Vector3f mesh_min = original_vertices_.colwise().minCoeff();
+        const Eigen::Vector3f mesh_max = original_vertices_.colwise().maxCoeff();
 
         const Eigen::Vector3f mesh_size = mesh_max - mesh_min;
         const Eigen::Vector3f box_size = box_max - box_min;
 
-        if ((mesh_size.array() <= 0.0).any() ||
+        if (!mesh_min.allFinite() || !mesh_max.allFinite() ||
+            !box_min.allFinite() || !box_max.allFinite() ||
+            (mesh_size.array() <= 0.0).any() ||
             (box_size.array() <= 0.0).any()) {
             throw core::Error("Invalid mesh or box dimensions");
         }
 
-        const Eigen::Vector3f available_size = box_size * (1.0 - 2.0 * padding);
+        const float scale = (box_size.array() / mesh_size.array()).minCoeff();
+        const Eigen::Vector3f fitted_size = scale * mesh_size;
+        Eigen::Vector3f fitted_min = box_min + 0.5f * (box_size - fitted_size);
+        fitted_min.y() = box_min.y();  // Ground on the floor; no padding below.
 
-        const auto scale =
-            (available_size.array() / mesh_size.array()).minCoeff();
-
-        const Eigen::Vector3f mesh_center = (mesh_min + mesh_max) * 0.5;
-        const Eigen::Vector3f box_center = (box_min + box_max) * 0.5;
-
-        vertices.rowwise() -= mesh_center.transpose();
+        vertices = original_vertices_.rowwise() - mesh_min.transpose();
         vertices *= scale;
-        vertices.rowwise() += box_center.transpose();
+        vertices.rowwise() += fitted_min.transpose();
 
         igl::fast_winding_number(vertices, faces, taylor_order, bvh);
     }

@@ -38,9 +38,8 @@ struct SimulationSettings {
     } physics;
 
     struct InitializationSettings {
-        std::size_t particle_count = 20'000;
         float initial_temperature = 293.15f;
-        float mesh_padding = 0.1f;
-        int samples_per_cell_axis = 4;
+        // One cell is reserved in the base grid; extra padding enlarges it.
+        int domain_padding_cells = 1;
     } initialization;
 };

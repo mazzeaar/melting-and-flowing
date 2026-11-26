@@ -3,7 +3,6 @@
 #include <Eigen/Core>
 #include <algorithm>
 #include <array>
-#include <queue>
 #include <utility>
 
 #include "boundary_conditions.hpp"
@@ -232,217 +231,47 @@ void enforce_velocity_boundaries(Grid& grid) {
         [&](int i, int j, int k) { return gc.w(i, j, k); }, 2);
 }
 
-// this function walks through all cells.
-// if a cell is FULL and any (Neumann) neighbour is AIR then its a surface
-// particle
-// PRE: cell states are already initialised through initialise_cell_states()
-void mark_surface_cells(Grid& grid) {
-    const auto gc = grid.config();
+void classify_cells_from_markers(Grid& grid, const Eigen::MatrixXf& markers) {
+    const auto& gc = grid.config();
     const auto ex = gc.extents();
 
-    static const std::array<Eigen::Vector3i, 6> neighbour_offsets = {
-        {
-            {1, 0, 0},
-            {-1, 0, 0},
-            {0, 1, 0},
-            {0, -1, 0},
-            {0, 0, 1},
-            {0, 0, -1},
-        },
-    };
-
-    const auto cell_is_air = [&](const auto& q) {
-        // check bounds
-        if ((q.array() >= ex.array()).any() || (q.array() < 0).any()) {
-            return false;
+    for (Eigen::Index r = 0; r < grid.cell_state.size(); ++r) {
+        if (grid.cell_state[r] != CellState::SOLID) {
+            grid.cell_state[r] = std::to_underlying(CellState::AIR);
         }
+    }
 
-        return grid.cell_state[gc.cell(q)] == CellState::AIR;
+    for (Eigen::Index r = 0; r < markers.rows(); ++r) {
+        const Eigen::Vector3f point = markers.row(r).transpose();
+        if (!point.allFinite() || !grid.contains_point(point)) {
+            continue;
+        }
+        auto& state = grid.cell_state[grid.index_of(point)];
+        if (state != CellState::SOLID) {
+            state = std::to_underlying(CellState::FULL);
+        }
+    }
+
+    const std::array<Eigen::Vector3i, 6> offsets{
+        {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}},
     };
 
+    // Out-of-domain neighbours are wall faces, not air or solid scalar cells.
     for (int k = 0; k < ex.z(); ++k) {
         for (int j = 0; j < ex.y(); ++j) {
             for (int i = 0; i < ex.x(); ++i) {
                 auto& state = grid.cell_state[gc.cell(i, j, k)];
+                if (state != CellState::FULL) continue;
 
-                // only need to decide for full cells if they are on a boundary
-                // or not
-                if (state != CellState::FULL) {
-                    continue;
-                }
-
-                const auto cell_index = Eigen::Vector3i{i, j, k};
-                auto has_empty_neighbours = std::ranges::any_of(
-                    neighbour_offsets, cell_is_air,
-                    [&](const auto& d) { return d + cell_index; });
-
-                if (has_empty_neighbours) {
-                    state = std::to_underlying(CellState::SURFACE);
+                for (const auto& offset : offsets) {
+                    const Eigen::Vector3i q = Eigen::Vector3i(i, j, k) + offset;
+                    if (boundary::cell_state(grid, q.x(), q.y(), q.z()) ==
+                        CellState::AIR) {
+                        state = std::to_underlying(CellState::SURFACE);
+                        break;
+                    }
                 }
             }
         }
     }
-}
-
-// generates evenly distributed points inside of a unit cube
-auto get_cell_samples(int N) {
-    Eigen::Matrix<float, Eigen::Dynamic, 3, Eigen::RowMajor> samples(N * N * N,
-                                                                     3);
-
-    int row = 0;
-    for (int z = 0; z < N; ++z) {
-        for (int y = 0; y < N; ++y) {
-            for (int x = 0; x < N; ++x) {
-                samples.row(row++) =
-                    (Eigen::Vector3f(x, y, z).array() + 0.5f) / N;
-            }
-        }
-    }
-
-    return samples;
-}
-
-void initialise_cell_states(Grid& grid, const Mesh* mesh,
-                            int samples_per_cell_axis) {
-    if (!mesh) {
-        throw core::Error("Cannot initialize grid without a mesh");
-    }
-
-    const auto gc = grid.config();
-    const auto ex = gc.extents();
-    const auto h = gc.cell_size();
-
-    const int N = std::max(1, samples_per_cell_axis);  // samples per axis
-    const int spc = N * N * N;                         // samples per cell
-
-    const auto cell_offsets = get_cell_samples(N);
-
-    // sample points for the whole grid
-    auto sample_points = Eigen::MatrixXf{gc.size() * spc, 3};
-
-    // scale and shift cell_offsets to fit to a cell ijk and store the
-    // coordinates in sample_points
-    auto sample_cell = [&](int i, int j, int k) {
-        const auto cell_origin =
-            gc.min_corner() + Eigen::Vector3f(i, j, k).cwiseProduct(h);
-
-        auto start_id = gc.cell(i, j, k) * spc;
-
-        sample_points.middleRows(start_id, spc) =
-            (cell_offsets.array().rowwise() * h.transpose().array())
-                .matrix()
-                .rowwise() +
-            cell_origin.transpose();
-    };
-
-    // generate sample points for each cell
-    for (int k = 0; k < ex.z(); ++k) {
-        for (int j = 0; j < ex.y(); ++j) {
-            for (int i = 0; i < ex.x(); ++i) {
-                sample_cell(i, j, k);
-            }
-        }
-    }
-
-    const auto inside = mesh->contains_many(sample_points);
-    for (Eigen::Index r = 0; r < grid.cell_state.size(); ++r) {
-        const auto& segment = inside.segment(r * spc, spc);
-        grid.cell_state[r] = std::to_underlying(segment.any() ? CellState::FULL
-                                                              : CellState::AIR);
-    }
-
-    // this is dumb... can probably be done in the loop above directly?
-    mark_surface_cells(grid);
-}
-
-// These particles sample the SURFACE, not the fluid volume. Mark their cells,
-// flood-fill exterior air, and treat the enclosed region as fluid. Sparse or
-// disconnected surface samples can leak; this is an approximate voxelization.
-void update_cell_states(Grid& grid, const Eigen::MatrixXf& surface_particles) {
-    const auto gc = grid.config();
-    const auto ex = gc.extents();
-    Eigen::VectorXi region = Eigen::VectorXi::Constant(
-        gc.size(), std::to_underlying(CellState::UNKNOWN));
-
-    for (Eigen::Index r = 0; r < region.size(); ++r) {
-        if (grid.cell_state[r] == CellState::SOLID) {
-            region[r] = std::to_underlying(CellState::SOLID);
-        }
-    }
-
-    for (Eigen::Index r = 0; r < surface_particles.rows(); ++r) {
-        const Eigen::Vector3f point = surface_particles.row(r).transpose();
-        if (!point.allFinite() || !grid.contains_point(point)) {
-            continue;
-        }
-
-        const auto cell = grid.index_of(point);
-        if (region[cell] != CellState::SOLID) {
-            region[cell] = std::to_underlying(CellState::SURFACE);
-        }
-    }
-
-    std::queue<Eigen::Vector3i> queue;
-    const auto add_air = [&](Eigen::Vector3i q) {
-        if ((q.array() < 0).any() || (q.array() >= ex.array()).any()) {
-            return;
-        }
-        auto& state = region[gc.cell(q.x(), q.y(), q.z())];
-        if (state != CellState::UNKNOWN) {
-            return;
-        }
-        state = std::to_underlying(CellState::AIR);
-        queue.push(q);
-    };
-
-    for (int k = 0; k < ex.z(); ++k) {
-        for (int j = 0; j < ex.y(); ++j) {
-            add_air({0, j, k});
-            add_air({ex.x() - 1, j, k});
-        }
-    }
-
-    for (int k = 0; k < ex.z(); ++k) {
-        for (int i = 0; i < ex.x(); ++i) {
-            add_air({i, 0, k});
-            add_air({i, ex.y() - 1, k});
-        }
-    }
-
-    for (int j = 0; j < ex.y(); ++j) {
-        for (int i = 0; i < ex.x(); ++i) {
-            add_air({i, j, 0});
-            add_air({i, j, ex.z() - 1});
-        }
-    }
-
-    // #####################################################################
-    // #####################################################################
-    // #####################################################################
-    // #####################################################################
-    // # TODO: MOVE THIS SOMEWHERE OUTSIDE, ITS USED BY MULTIPLE FUNCTIONS #
-    // #####################################################################
-    // #####################################################################
-    // #####################################################################
-    // #####################################################################
-    static const std::array<Eigen::Vector3i, 6> dirs = {
-        {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}},
-    };
-
-    while (!queue.empty()) {
-        const auto q = queue.front();
-        queue.pop();
-        for (const auto& d : dirs) {
-            add_air(q + d);
-        }
-    }
-
-    for (Eigen::Index r = 0; r < region.size(); ++r) {
-        if (region[r] == CellState::UNKNOWN) {
-            region[r] = std::to_underlying(CellState::FULL);
-        }
-    }
-
-    grid.cell_state = std::move(region);
-    mark_surface_cells(grid);
 }

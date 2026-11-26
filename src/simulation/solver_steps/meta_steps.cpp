@@ -140,9 +140,6 @@ void Solver::step(Solver::Config cfg) {
 
         remaining -= dt;
         ++substeps;
-
-        // chaddy said to add this, i dont see a difference with/without it
-        enforce_velocity_boundaries(cfg.grid);
     }
 
     benchmark.end_step(substeps);
@@ -198,4 +195,10 @@ void Solver::single_step(Solver::Config cfg) {
     benchmark.tick_cfl("advect_particles");
     advect_particles(cfg);
     benchmark.tock_cfl("advect_particles");
+
+    // Refresh the liquid region before the next CFL estimate/substep.
+    benchmark.tick_cfl("classify_cells");
+    classify_cells_from_markers(cfg.grid, cfg.particles);
+    enforce_velocity_boundaries(cfg.grid);
+    benchmark.tock_cfl("classify_cells");
 }

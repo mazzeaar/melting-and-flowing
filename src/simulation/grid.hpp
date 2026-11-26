@@ -7,7 +7,6 @@
 #include <type_traits>
 #include <utility>
 
-#include "mesh.hpp"
 #include "settings.hpp"
 
 // ============================================================
@@ -33,22 +32,9 @@ constexpr auto operator==(CellState s, std::integral auto i) -> bool {
 
 struct Grid;  // forward declaration
 
-// TODO: we should maybe combine those functions into one.
-// in a perfect world the grid does not know about the existence of the mesh.
-// -> maybe we defien two sets of particles:
-//      1. one for the surface
-//      2. one for the liquid itself
-//  -> this way we can initialise like:
-//      - no particles          -> empty
-//      - only interior         -> full
-//      - at least one surface  -> surface
-//      - grid boundaries       -> solid (for now? maybe more later idk)
-void initialise_cell_states(Grid& grid, const Mesh* mesh,
-                            int samples_per_cell_axis = 4);
+// Classify liquid occupancy from volume markers, preserving existing solids.
+void classify_cells_from_markers(Grid& grid, const Eigen::MatrixXf& markers);
 
-void update_cell_states(Grid& grid, const Eigen::MatrixXf& surface_particles);
-
-void mark_surface_cells(Grid& grid);
 void enforce_velocity_boundaries(Grid& grid);
 
 // trilinear interpolation.

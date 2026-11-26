@@ -8,7 +8,7 @@ void Solver::advect_particles(Config cfg) {
     const float dt = cfg.settings.dt;
     auto& particles = cfg.particles;
 
-    assert(particles.cols() == 3 && particles.rows() > 1);
+    assert(particles.cols() == 3);
 
     const Eigen::Vector3f lower = conf.min_corner();
     const Eigen::Vector3f upper = conf.max_corner();

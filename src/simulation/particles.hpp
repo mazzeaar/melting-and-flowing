@@ -2,16 +2,16 @@
 
 #include <Eigen/Core>
 #include <cstddef>
-#include <memory>
 
+#include "grid.hpp"
 #include "mesh.hpp"
-#include "settings.hpp"
 
+// All markers represent liquid; FULL/SURFACE are grid-cell classifications.
 struct Particles {
     Eigen::MatrixXf positions;
 
     Particles() = default;
-    Particles(std::size_t num_particles, const std::unique_ptr<Mesh>& mesh_ptr);
+    Particles(const Grid& grid, const Mesh& mesh);
 
     constexpr auto size() const -> std::size_t { return positions.rows(); }
 };

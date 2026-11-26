@@ -109,10 +109,7 @@ auto load_config(const std::filesystem::path& path) -> BenchConfig {
 
     // Initialization.
     const auto init = toml["initialization"];
-    read(init, "particle_count", s.initialization.particle_count);
     read(init, "initial_temperature", s.initialization.initial_temperature);
-    read(init, "mesh_padding", s.initialization.mesh_padding);
-    read(init, "samples_per_cell_axis", s.initialization.samples_per_cell_axis);
 
     // Surface reconstruction.
     const auto mesh_section = toml["mesh"];

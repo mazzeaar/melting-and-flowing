@@ -272,13 +272,13 @@ void Visualizer::draw_controls() {
         settings_changed |= ImGui::InputFloat3("Origin", grid.origin.data());
 
         settings_changed |=
-            ImGui::InputInt3("Cell counts", grid.cell_counts.data());
+            ImGui::InputInt3("Base cell counts", grid.cell_counts.data());
 
         settings_changed |= ImGui::InputFloat("Cell size (m)", &grid.cell_size,
                                               0.001f, 0.01f, "%.6g");
 
         grid.cell_counts =
-            grid.cell_counts.cwiseMax(Eigen::Vector3i::Constant(2));
+            grid.cell_counts.cwiseMax(Eigen::Vector3i(3, 2, 3));
         grid.cell_size = std::max(grid.cell_size, 1e-6f);
     }
 
@@ -373,21 +373,14 @@ void Visualizer::draw_controls() {
     if (ImGui::CollapsingHeader("Initialization")) {
         ImGui::TextDisabled("Changes require reset");
 
-        int particle_count = static_cast<int>(init.particle_count);
-        if (ImGui::InputInt("Particle count", &particle_count, 1000)) {
-            settings_changed = true;
-            init.particle_count =
-                static_cast<std::size_t>(std::max(1, particle_count));
-        }
+        ImGui::TextDisabled("Liquid markers: 2 x 2 x 2 samples per cell");
+        settings_changed |= ImGui::SliderInt(
+            "Domain padding (cells)", &init.domain_padding_cells, 1, 32);
+        ImGui::TextDisabled(
+            "Extra padding enlarges the domain; model size stays fixed");
 
         settings_changed |= ImGui::InputFloat("Initial temperature (K)",
                                               &init.initial_temperature);
-
-        settings_changed |=
-            ImGui::SliderFloat("Mesh padding", &init.mesh_padding, 0.0f, 0.49f);
-
-        settings_changed |= ImGui::SliderInt(
-            "Samples / cell axis", &init.samples_per_cell_axis, 1, 10);
     }
 
     ImGui::Separator();
@@ -412,7 +405,7 @@ void Visualizer::draw_controls() {
         std::max(physics.max_viscosity, physics.min_viscosity);
 
     init.initial_temperature = std::max(init.initial_temperature, 0.0f);
-    init.samples_per_cell_axis = std::max(init.samples_per_cell_axis, 1);
+    init.domain_padding_cells = std::max(init.domain_padding_cells, 1);
 
     if (settings_changed || temperature_edit) {
         // Copy UI inputs into the command; never capture references to widgets.
