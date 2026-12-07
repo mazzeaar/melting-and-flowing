@@ -6,6 +6,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Dependencies
+
+# Helps with finding OpenMP on Windows when using LLVM/Clang.
+# This sucks... and will likely only work for LLVM/Clang.
+if(WIN32 AND NOT DEFINED OpenMP_libomp_LIBRARY)
+  get_filename_component(_folder "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  get_filename_component(_folder "${_folder}" DIRECTORY)
+  find_library(OpenMP_libomp_LIBRARY NAMES libomp HINTS "${_folder}/lib")
+endif()
+
 find_package(OpenMP REQUIRED)
 add_subdirectory(external/eigen EXCLUDE_FROM_ALL)
 add_subdirectory(external/polyscope)
