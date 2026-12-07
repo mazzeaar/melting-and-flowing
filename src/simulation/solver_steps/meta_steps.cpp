@@ -2,6 +2,7 @@
 #include "core/benchmark.hpp"
 #include "core/exception.hpp"
 #include "core/log.hpp"
+#include "simulation/boundary_conditions.hpp"
 
 void Solver::prepare(Solver::Config cfg) {
     Log("[Solver] Preparing solver");
@@ -50,17 +51,41 @@ void Solver::prepare(Solver::Config cfg) {
 }
 
 auto cfl_dt(const Grid& grid, float cfl) -> float {
-    const auto h = grid.config().cell_size();
+    const auto& gc = grid.config();
+    const auto ex = gc.extents();
+    const auto h = gc.cell_size();
 
-    const auto rate = grid.u.cwiseAbs().maxCoeff() / h.x() +
-                      grid.v.cwiseAbs().maxCoeff() / h.y() +
-                      grid.w.cwiseAbs().maxCoeff() / h.z();
+    float max_rate = 0.0f;
 
-    if (rate == 0.0) {
-        return std::numeric_limits<double>::infinity();
+    for (int k = 0; k < ex.z(); ++k) {
+        for (int j = 0; j < ex.y(); ++j) {
+            for (int i = 0; i < ex.x(); ++i) {
+                const auto state = grid.cell_state[gc.cell(i, j, k)];
+                if (not boundary::is_liquid(state)) {
+                    continue;
+                }
+
+                // Both faces bounding this liquid cell; +1 for velocity ghosts.
+                const float u =
+                    std::max(std::abs(grid.u[gc.u(i + 1, j + 1, k + 1)]),
+                             std::abs(grid.u[gc.u(i + 2, j + 1, k + 1)]));
+
+                const float v =
+                    std::max(std::abs(grid.v[gc.v(i + 1, j + 1, k + 1)]),
+                             std::abs(grid.v[gc.v(i + 1, j + 2, k + 1)]));
+
+                const float w =
+                    std::max(std::abs(grid.w[gc.w(i + 1, j + 1, k + 1)]),
+                             std::abs(grid.w[gc.w(i + 1, j + 1, k + 2)]));
+
+                max_rate =
+                    std::max(max_rate, u / h.x() + v / h.y() + w / h.z());
+            }
+        }
     }
 
-    return cfl / rate;
+    return max_rate > 0.0f ? cfl / max_rate
+                           : std::numeric_limits<float>::infinity();
 }
 
 // one full timestep
@@ -69,108 +94,87 @@ auto cfl_dt(const Grid& grid, float cfl) -> float {
 void Solver::step(Solver::Config cfg) {
     benchmark.tick("total");
 
-    const auto cfl = cfg.settings.cfl;
-    const auto target_dt = cfg.settings.dt;
-
-    if (!std::isfinite(target_dt) || target_dt <= 0) {
+    if (!std::isfinite(cfg.settings.dt) || cfg.settings.dt <= 0) {
         throw core::Error("Invalid timestep");
     }
 
-    auto remaining = target_dt;
-    std::size_t substeps = 0;
-
-    // apply material slider changes before the first viscous solve
-    benchmark.tick("initial_viscosity");
     update_viscosity(cfg);
-    benchmark.tock("initial_viscosity");
+    single_step(cfg);
 
-    while (remaining > 0.0) {
-        if (substeps >= cfg.settings.max_substeps) {
-            throw core::Error(
-                "CFL substep limit reached:( increase Max substeps or reduce "
-                "dt");
-        }
-
-        benchmark.tick_cfl("cfl_dt");
-        const auto dt = std::min(remaining, cfl_dt(cfg.grid, cfl));
-        benchmark.tock_cfl("cfl_dt");
-
-        if (!std::isfinite(dt) &&
-            dt != std::numeric_limits<double>::infinity()) {
-            throw core::Error("Invalid CFL timestep");
-        }
-
-        if (dt <= 0.0) {
-            throw core::Error("Non-positive CFL timestep");
-        }
-
-        // avoid floating-point stagnation (idk what that means, chaddy told me
-        // to do it)
-        if (remaining - dt == remaining) {
-            throw core::Error("CFL timestep too small");
-        }
-
-        cfg.settings.dt = dt;
-        single_step(cfg);
-
-        remaining -= dt;
-        ++substeps;
-
-        // chaddy said to add this, i dont see a difference with/without it
-        enforce_velocity_boundaries(cfg.grid);
-    }
-
-    benchmark.end_step(substeps);
     benchmark.tock("total");
 }
 
+template <typename F>
+auto cfl_substep(Solver::Config cfg, F&& func) -> std::size_t {
+    auto remaining = cfg.settings.dt;
+    std::size_t substeps = 0;
+
+    while (remaining > 0.0f) {
+        if (substeps >= cfg.settings.max_substeps) {
+            throw core::Error("CFL substep limit reached");
+        }
+
+        const auto dt = std::min(remaining, cfl_dt(cfg.grid, cfg.settings.cfl));
+
+        if (!std::isfinite(dt) || dt <= 0.0f || remaining - dt == remaining) {
+            throw core::Error("Invalid CFL timestep");
+        }
+
+        cfg.settings.dt = dt;
+        func(cfg);
+
+        remaining -= dt;
+        ++substeps;
+    }
+
+    return substeps;
+}
+
 void Solver::single_step(Solver::Config cfg) {
-    // Step 1: Advection and external forces
     benchmark.tick_cfl("advect_velocity");
-    advect_velocity(cfg);
-    enforce_velocity_boundaries(cfg.grid);
+    cfl_substep(cfg, [&](auto subcfg) {
+        advect_velocity(subcfg);
+        enforce_velocity_boundaries(subcfg.grid);
+    });
     benchmark.tock_cfl("advect_velocity");
 
-    // Step 2: Viscous diffusion
-    // u2 - dt * nu * ∇²u2 = u1
     benchmark.tick_cfl("diffuse_velocity");
     diffuse_velocity(cfg);
     enforce_velocity_boundaries(cfg.grid);
     benchmark.tock_cfl("diffuse_velocity");
 
-    // Step 3: Pressure Poisson equation
-    // ∇²p = (rho / dt) * ∇·u2
     benchmark.tick_cfl("solve_pressure");
     solve_pressure(cfg);
     benchmark.tock_cfl("solve_pressure");
 
-    // Step 4: Pressure projection
-    // u_new = u2 - (dt / rho) * ∇p
     benchmark.tick_cfl("project_velocity");
     project_velocity(cfg);
     enforce_velocity_boundaries(cfg.grid);
     benchmark.tock_cfl("project_velocity");
 
-    // Step 5: Temperature advection
-    // T1 = T_old - dt * (u_new · ∇)T_old
     benchmark.tick_cfl("advect_temperature");
-    advect_temperature(cfg);
+    cfl_substep(cfg, [&](auto subcfg) { advect_temperature(subcfg); });
     benchmark.tock_cfl("advect_temperature");
 
-    // Step 6: Temperature diffusion
-    // T_new - dt * kappa * ∇²T_new = T1
     benchmark.tick_cfl("diffuse_temperature");
     diffuse_temperature(cfg);
     benchmark.tock_cfl("diffuse_temperature");
 
-    // Step 7: Update viscosity from temperature
-    // eta_new = eta(T_new)
     benchmark.tick_cfl("update_viscosity");
     update_viscosity(cfg);
     benchmark.tock_cfl("update_viscosity");
 
-    // Step 8: Update particle positions
     benchmark.tick_cfl("advect_particles");
-    advect_particles(cfg);
+    const auto substeps =
+        cfl_substep(cfg, [&](auto subcfg) { advect_particles(subcfg); });
     benchmark.tock_cfl("advect_particles");
+
+    benchmark.tick_cfl("classify_cells");
+    classify_cells_from_markers(cfg.grid, cfg.particles);
+    boundary::apply_environment_temperature(
+        cfg.grid, cfg.physics.environment_temperature);
+    enforce_velocity_boundaries(cfg.grid);
+    benchmark.tock_cfl("classify_cells");
+
+    benchmark.end_step(substeps);
 }

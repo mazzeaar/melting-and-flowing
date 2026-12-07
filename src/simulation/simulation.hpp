@@ -1,9 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <memory>
 
+#include "boundary_conditions.hpp"
 #include "core/exception.hpp"
 #include "core/paths.hpp"
 #include "grid.hpp"
@@ -37,21 +39,33 @@ struct Simulation {
             throw core::Error("Simulation::load_mesh(): mesh is nullptr :(");
         }
 
-        const Grid::Config grid_config{settings.grid};
-        mesh->fit_to_box(grid_config.min_corner(), grid_config.max_corner(),
-                         settings.initialization.mesh_padding);
+        const Grid::Config base_config{settings.grid};
+        const float h = settings.grid.cell_size;
+        // Fit once to the base domain with one cell of side/top clearance.
+        // Padding changes the domain, never the model scale or cell size.
+        mesh->fit_to_box(base_config.min_corner() + Eigen::Vector3f(h, 0, h),
+                         base_config.max_corner() - Eigen::Vector3f::Constant(h));
+        const int extra =
+            std::max(1, settings.initialization.domain_padding_cells) - 1;
+        auto domain = settings.grid;
+        domain.origin -= h * Eigen::Vector3f(extra, 0, extra);
+        domain.cell_counts += Eigen::Vector3i(2 * extra, extra, 2 * extra);
+        const Grid::Config grid_config{domain};
+
         // Reset all fields as well as particles, using the current settings.
         grid.resize(grid_config, settings.initialization.initial_temperature,
                     settings.physics.reference_viscosity);
 
-        particles = Particles(settings.initialization.particle_count, mesh);
+        particles = Particles(grid, *mesh);
         mesh_path = mesh->file_path;
 
         time = 0.0;
         step_count = 0;
 
-        initialise_cell_states(grid, mesh.get(),
-                               settings.initialization.samples_per_cell_axis);
+        classify_cells_from_markers(grid, particles.positions);
+        boundary::apply_environment_temperature(
+            grid, settings.physics.environment_temperature);
+        enforce_velocity_boundaries(grid);
 
         solver.prepare(Solver::Config{
             .grid = grid,
@@ -74,10 +88,6 @@ struct Simulation {
             .settings = settings.solver,
             .physics = settings.physics,
         });
-
-        update_cell_states(grid, particles.positions);
-        // chaddy said to add this, idk if its needed?
-        enforce_velocity_boundaries(grid);
 
         time += dt;
         ++step_count;

@@ -18,6 +18,13 @@ inline bool is_liquid(CellState state) {
     return state == CellState::FULL || state == CellState::SURFACE;
 }
 
+// Air is a prescribed-temperature reservoir; obstacle/wall cells are untouched.
+inline void apply_environment_temperature(Grid& grid, float temperature) {
+    for (Eigen::Index r = 0; r < grid.t.size(); ++r) {
+        if (grid.cell_state[r] == CellState::AIR) grid.t[r] = temperature;
+    }
+}
+
 // evaluates the cell state. out of bound incides are always solid
 inline CellState cell_state(const Grid& grid, int i, int j, int k) {
     const auto& gc = grid.config();

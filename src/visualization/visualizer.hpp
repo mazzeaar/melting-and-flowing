@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "grid_stats_panel.hpp"
 #include "runners.hpp"
 
@@ -33,8 +35,8 @@ struct Visualizer {
     float radius_factor = 1.5f;
     int marker_stride = 1;
 
-    bool melt_mode_ = false;
-    float base_temperature_kelvin = 300.f;
+    bool melt_mode_ = true;
+    float base_temperature_kelvin = 353.15f;  // Shift brush target: 80 C
     // Melt brush: world-space radius (m) and peak rate at the center (K/s).
     float brush_radius_ = 0.1f;
     float brush_strength_ = 500.f;
@@ -45,6 +47,8 @@ struct Visualizer {
     void reset();
     void callback();
     void draw_controls();
+    void draw_advanced_settings(bool& settings_changed, bool& mesh_changed,
+                                std::optional<float>& temperature_edit);
     void load_mesh(std::filesystem::path);
     void update_particles();
     void update_grid(bool rebuild = false);

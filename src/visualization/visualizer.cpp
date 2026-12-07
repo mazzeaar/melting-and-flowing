@@ -12,6 +12,7 @@
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -63,7 +64,9 @@ void apply_temperature_brush(Grid& grid, const Eigen::Vector3f& center,
                 if (d2 > radius_sq && ijk != center_cell) continue;
 
                 const float delta = amount * std::exp(-d2 * inv_two_sigma_sq);
-                float& t = grid.t[cfg.cell(i, j, k)];
+                const auto cell = cfg.cell(i, j, k);
+                if (!boundary::is_liquid(grid.cell_state[cell])) continue;
+                float& t = grid.t[cell];
                 switch (mode) {
                 case BrushMode::Increase: t += delta; break;
                 case BrushMode::Decrease: t = std::max(0.0f, t - delta); break;
@@ -77,7 +80,7 @@ void apply_temperature_brush(Grid& grid, const Eigen::Vector3f& center,
 }
 
 // Value of the cell containing each point (points outside are clamped).
-auto sample_cells(const Grid::Config& cfg, const Eigen::VectorXf& values,
+auto sample_cells(const Grid::Config& cfg, const auto& values,
                   const Eigen::MatrixXf& points) -> std::vector<float> {
     const Eigen::Vector3f min = cfg.min_corner();
     const Eigen::Vector3f h = cfg.cell_size();
@@ -215,55 +218,12 @@ void Visualizer::callback() {
     grid_stats_.draw(simulation_);
 }
 
-void Visualizer::draw_controls() {
-    auto& settings = settings_;
-    bool settings_changed = false;
-    bool mesh_changed = false;
-    std::optional<float> temperature_edit;
-    auto& grid = settings.grid;
-    auto& solver = settings.solver;
-    auto& physics = settings.physics;
-    auto& init = settings.initialization;
-
-    ImGui::TextUnformatted("Melting and Flowing");
-    ImGui::Separator();
-
-    ImGui::Text("File: %s", mesh_path_.filename().string().c_str());
-    ImGui::Text("Step: %zu", snapshot_ ? snapshot_->step : 0);
-    ImGui::Text("Time: %.6g s", snapshot_ ? snapshot_->time : 0.0);
-    if (!snapshot_) ImGui::TextDisabled("Loading...");
-
-    ImGui::Spacing();
-
-    if (ImGui::Button(running_ ? "Pause" : "Play")) {
-        running_ = !running_;
-        simulation_.set_running(running_);
-    }
-
-    ImGui::SameLine();
-    if (ImGui::Button("Step")) {
-        running_ = false;
-        simulation_.step();
-    }
-
-    ImGui::SameLine();
-    if (ImGui::Button("Reset")) {
-        reset();
-    }
-
-    ImGui::Separator();
-
-    if (ImGui::RadioButton("Melt Mode", melt_mode_)) {
-        melt_mode_ = !melt_mode_;
-    }
-    ImGui::SameLine();
-    ImGui::SliderFloat("Base temperature", &base_temperature_kelvin, 0, 3000);
-    ImGui::SliderFloat("Brush radius (m)", &brush_radius_, 0.001f, 1.0f, "%.4f",
-                       ImGuiSliderFlags_Logarithmic);
-    ImGui::SliderFloat("Brush strength (K/s)", &brush_strength_, 1.0f, 10000.0f,
-                       "%.1f", ImGuiSliderFlags_Logarithmic);
-    brush_radius_ = std::max(brush_radius_, 1e-6f);
-    brush_strength_ = std::max(brush_strength_, 0.0f);
+void Visualizer::draw_advanced_settings(bool& settings_changed, bool& mesh_changed,
+                                       std::optional<float>& temperature_edit) {
+    auto& grid = settings_.grid;
+    auto& solver = settings_.solver;
+    auto& physics = settings_.physics;
+    auto& init = settings_.initialization;
 
     // Grid
     if (ImGui::CollapsingHeader("Grid")) {
@@ -272,13 +232,13 @@ void Visualizer::draw_controls() {
         settings_changed |= ImGui::InputFloat3("Origin", grid.origin.data());
 
         settings_changed |=
-            ImGui::InputInt3("Cell counts", grid.cell_counts.data());
+            ImGui::InputInt3("Base cell counts", grid.cell_counts.data());
 
         settings_changed |= ImGui::InputFloat("Cell size (m)", &grid.cell_size,
                                               0.001f, 0.01f, "%.6g");
 
         grid.cell_counts =
-            grid.cell_counts.cwiseMax(Eigen::Vector3i::Constant(2));
+            grid.cell_counts.cwiseMax(Eigen::Vector3i(3, 2, 3));
         grid.cell_size = std::max(grid.cell_size, 1e-6f);
     }
 
@@ -339,25 +299,29 @@ void Visualizer::draw_controls() {
             "Thermal diffusivity (m^2/s)", &physics.diffusivity, 1e-9f, 1e-3f,
             "%.3e", ImGuiSliderFlags_Logarithmic);
 
-        float temperature = snapshot_ ? snapshot_->grid.temperature.mean()
-                                      : init.initial_temperature;
-        if (ImGui::InputFloat("Uniform temperature (K)", &temperature, 1.0f,
-                              10.0f, "%.2f")) {
-            temperature_edit = std::max(temperature, 0.0f);
+        float temperature = init.initial_temperature;
+        if (ImGui::InputFloat("Set material temperature (K)", &temperature,
+                              1.0f, 10.0f, "%.2f")) {
+            init.initial_temperature = std::max(temperature, 0.0f);
+            temperature_edit = init.initial_temperature;
+            settings_changed = true;
         }
-        ImGui::TextDisabled("Sets the current temperature throughout the grid");
+        ImGui::TextDisabled("Air stays at the environment temperature");
+        settings_changed |= ImGui::InputFloat(
+            "Environment temperature (K)", &physics.environment_temperature);
 
         if (ImGui::TreeNode("Temperature-dependent viscosity")) {
             settings_changed |= ImGui::InputFloat(
-                "Reference temperature (K)", &physics.reference_temperature);
+                "Softening / reference temperature (K)",
+                &physics.reference_temperature);
 
-            settings_changed |= ImGui::InputFloat("Reference viscosity (Pa s)",
-                                                  &physics.reference_viscosity,
-                                                  0.0f, 0.0f, "%.3e");
+            settings_changed |= ImGui::InputFloat(
+                "Viscosity at reference temperature (m^2/s)",
+                &physics.reference_viscosity, 0.0f, 0.0f, "%.3e");
 
             settings_changed |= ImGui::SliderFloat("Thermal sensitivity (1/K)",
                                                    &physics.thermal_sensitivity,
-                                                   0.0f, 0.2f, "%.4f");
+                                                   0.0f, 1.0f, "%.4f");
 
             settings_changed |= ImGui::InputFloat(
                 "Min viscosity", &physics.min_viscosity, 0.0f, 0.0f, "%.3e");
@@ -365,6 +329,8 @@ void Visualizer::draw_controls() {
             settings_changed |= ImGui::InputFloat(
                 "Max viscosity", &physics.max_viscosity, 0.0f, 0.0f, "%.3e");
 
+            ImGui::TextWrapped("Viscosity is calculated from temperature. "
+                               "There is no separate initial viscosity.");
             ImGui::TreePop();
         }
     }
@@ -373,21 +339,115 @@ void Visualizer::draw_controls() {
     if (ImGui::CollapsingHeader("Initialization")) {
         ImGui::TextDisabled("Changes require reset");
 
-        int particle_count = static_cast<int>(init.particle_count);
-        if (ImGui::InputInt("Particle count", &particle_count, 1000)) {
-            settings_changed = true;
-            init.particle_count =
-                static_cast<std::size_t>(std::max(1, particle_count));
-        }
+        ImGui::TextDisabled("Liquid markers: 2 x 2 x 2 samples per cell");
+        settings_changed |= ImGui::SliderInt(
+            "Domain padding (cells)", &init.domain_padding_cells, 1, 32);
+        ImGui::TextDisabled(
+            "Extra padding enlarges the domain; model size stays fixed");
 
         settings_changed |= ImGui::InputFloat("Initial temperature (K)",
                                               &init.initial_temperature);
+    }
+}
 
-        settings_changed |=
-            ImGui::SliderFloat("Mesh padding", &init.mesh_padding, 0.0f, 0.49f);
+void Visualizer::draw_controls() {
+    auto& settings = settings_;
+    bool settings_changed = false;
+    bool mesh_changed = false;
+    std::optional<float> temperature_edit;
+    auto& solver = settings.solver;
+    auto& physics = settings.physics;
+    auto& init = settings.initialization;
 
-        settings_changed |= ImGui::SliderInt(
-            "Samples / cell axis", &init.samples_per_cell_axis, 1, 10);
+    ImGui::TextUnformatted("Melting and Flowing");
+    ImGui::Separator();
+
+    ImGui::Text("File: %s", mesh_path_.filename().string().c_str());
+    ImGui::Text("Step: %zu", snapshot_ ? snapshot_->step : 0);
+    ImGui::Text("Time: %.6g s", snapshot_ ? snapshot_->time : 0.0);
+    if (!snapshot_) ImGui::TextDisabled("Loading...");
+
+    ImGui::Spacing();
+
+    if (ImGui::Button(running_ ? "Pause" : "Play")) {
+        running_ = !running_;
+        simulation_.set_running(running_);
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Button("Step")) {
+        running_ = false;
+        simulation_.step();
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Button("Reset")) {
+        reset();
+    }
+
+    ImGui::Separator();
+
+    if (ImGui::BeginTabBar("Settings")) {
+        if (ImGui::BeginTabItem("Material")) {
+            ImGui::TextWrapped("Start cold, then heat the model with the brush.");
+            ImGui::TextDisabled("Temperatures in C");
+
+            float material_c = init.initial_temperature - 273.15f;
+            if (ImGui::InputFloat("Material temperature", &material_c, 1.f, 10.f,
+                                  "%.1f")) {
+                init.initial_temperature = std::max(0.f, material_c + 273.15f);
+                settings_changed = true;
+            }
+            ImGui::TextWrapped("Used on reset. Apply below to change the current model.");
+            if (ImGui::Button("Apply temperature to material")) {
+                temperature_edit = init.initial_temperature;
+            }
+
+            float environment_c = physics.environment_temperature - 273.15f;
+            if (ImGui::InputFloat("Environment temperature", &environment_c,
+                                  1.f, 10.f, "%.1f")) {
+                physics.environment_temperature =
+                    std::max(0.f, environment_c + 273.15f);
+                settings_changed = true;
+            }
+
+            float softening_c = physics.reference_temperature - 273.15f;
+            if (ImGui::InputFloat("Softening temperature", &softening_c, 1.f,
+                                  10.f, "%.1f")) {
+                physics.reference_temperature =
+                    std::max(0.f, softening_c + 273.15f);
+                settings_changed = true;
+            }
+            settings_changed |= ImGui::SliderFloat(
+                "Viscosity when soft (m^2/s)", &physics.reference_viscosity,
+                0.01f, 1000.f, "%.3g", ImGuiSliderFlags_Logarithmic);
+            ImGui::TextWrapped("Higher viscosity flows more slowly. This value applies "
+                               "at the softening temperature; colder material is stiffer.");
+            ImGui::TextWrapped("Cold material is approximated by very high viscosity.");
+            ImGui::TextDisabled("Detailed settings are available in Advanced");
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Advanced")) {
+            draw_advanced_settings(settings_changed, mesh_changed, temperature_edit);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+
+    ImGui::Separator();
+    ImGui::Checkbox("Heat brush", &melt_mode_);
+    ImGui::TextDisabled("Left drag: heat | Alt: cool | Shift: approach target");
+    if (ImGui::CollapsingHeader("Brush settings")) {
+        float target_c = base_temperature_kelvin - 273.15f;
+        if (ImGui::InputFloat("Shift target (C)", &target_c, 1.f, 10.f, "%.1f")) {
+            base_temperature_kelvin = std::max(0.f, target_c + 273.15f);
+        }
+        ImGui::SliderFloat("Brush radius (m)", &brush_radius_, 0.001f, 1.0f,
+                           "%.4f", ImGuiSliderFlags_Logarithmic);
+        ImGui::SliderFloat("Brush strength (K/s)", &brush_strength_, 1.0f,
+                           10000.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+        brush_radius_ = std::max(brush_radius_, 1e-6f);
+        brush_strength_ = std::max(brush_strength_, 0.0f);
     }
 
     ImGui::Separator();
@@ -404,6 +464,10 @@ void Visualizer::draw_controls() {
     solver.max_solver_iterations = std::max(solver.max_solver_iterations, 1);
     solver.solver_tolerance = std::max(solver.solver_tolerance, 1e-12f);
 
+    physics.environment_temperature =
+        std::max(physics.environment_temperature, 0.f);
+    physics.reference_temperature = std::max(physics.reference_temperature, 0.f);
+    physics.thermal_sensitivity = std::max(physics.thermal_sensitivity, 0.f);
     physics.density = std::max(physics.density, 1e-6f);
     physics.diffusivity = std::max(physics.diffusivity, 0.0f);
     physics.reference_viscosity = std::max(physics.reference_viscosity, 1e-12f);
@@ -412,13 +476,21 @@ void Visualizer::draw_controls() {
         std::max(physics.max_viscosity, physics.min_viscosity);
 
     init.initial_temperature = std::max(init.initial_temperature, 0.0f);
-    init.samples_per_cell_axis = std::max(init.samples_per_cell_axis, 1);
+    init.domain_padding_cells = std::max(init.domain_padding_cells, 1);
 
     if (settings_changed || temperature_edit) {
         // Copy UI inputs into the command; never capture references to widgets.
         simulation_.edit([settings, temperature_edit](Simulation& sim) {
             sim.settings = settings;
-            if (temperature_edit) sim.grid.t.setConstant(*temperature_edit);
+            if (temperature_edit) {
+                for (Eigen::Index r = 0; r < sim.grid.t.size(); ++r) {
+                    if (boundary::is_liquid(sim.grid.cell_state[r])) {
+                        sim.grid.t[r] = *temperature_edit;
+                    }
+                }
+            }
+            boundary::apply_environment_temperature(
+                sim.grid, settings.physics.environment_temperature);
         });
     }
     if (mesh_changed && snapshot_) {
@@ -427,10 +499,17 @@ void Visualizer::draw_controls() {
     }
     if (snapshot_) {
         const auto& grid = snapshot_->grid;
-        ImGui::Text("T: %.3g .. %.3g K", grid.temperature.minCoeff(),
-                    grid.temperature.maxCoeff());
-        ImGui::Text("eta: %.3g .. %.3g Pa s", grid.viscosity.minCoeff(),
-                    grid.viscosity.maxCoeff());
+        float minimum = std::numeric_limits<float>::infinity();
+        float maximum = -minimum;
+        for (Eigen::Index r = 0; r < grid.temperature.size(); ++r) {
+            if (!boundary::is_liquid(grid.cell_state[r])) continue;
+            minimum = std::min(minimum, grid.temperature[r]);
+            maximum = std::max(maximum, grid.temperature[r]);
+        }
+        if (std::isfinite(minimum)) {
+            ImGui::Text("Current material: %.1f .. %.1f C", minimum - 273.15f,
+                        maximum - 273.15f);
+        }
     }
 }
 
@@ -479,7 +558,48 @@ void Visualizer::update_mesh() {
         return;
     }
 
-    polyscope::registerSurfaceMesh("Fluid Surface", vertices, faces);
+    const bool first = !polyscope::hasSurfaceMesh("Fluid Surface");
+    auto* surface =
+        polyscope::registerSurfaceMesh("Fluid Surface", vertices, faces);
+    const auto& grid = snapshot_->grid;
+
+    // Reuse the particle sampler: each vertex reads its containing grid cell.
+    // Named quantities keep their enabled/color settings across reconstruction.
+    const auto add_scalar = [&](const char* name, const auto& values,
+                                polyscope::DataType type =
+                                    polyscope::DataType::STANDARD) {
+        return surface->addVertexScalarQuantity(
+            name, sample_cells(grid.config, values, vertices), type);
+    };
+    auto* temperature = add_scalar("Temperature", grid.temperature);
+    temperature->setMapRange(temperature_range(grid.temperature));
+    if (first) {
+        temperature->setColorMap("coolwarm");
+        temperature->setEnabled(true);
+    }
+    add_scalar("Pressure", grid.pressure, polyscope::DataType::SYMMETRIC);
+    add_scalar("Viscosity", grid.viscosity);
+    add_scalar("Cell State", grid.cell_state, polyscope::DataType::CATEGORICAL);
+
+    std::vector<glm::vec3> velocity(static_cast<std::size_t>(vertices.rows()));
+    const char* components[] = {"Velocity X", "Velocity Y", "Velocity Z"};
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto values = sample_cells(
+            grid.config, snapshot_->velocity.vectors.col(axis), vertices);
+        surface->addVertexScalarQuantity(components[axis], values,
+                                         polyscope::DataType::SYMMETRIC);
+        for (std::size_t p = 0; p < velocity.size(); ++p) {
+            velocity[p][axis] = values[p];
+        }
+    }
+    std::vector<float> speed(velocity.size());
+    for (std::size_t p = 0; p < velocity.size(); ++p) {
+        const auto& v = velocity[p];
+        speed[p] = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    }
+    surface->addVertexScalarQuantity("Speed", speed,
+                                     polyscope::DataType::MAGNITUDE);
+    surface->addVertexVectorQuantity("Velocity", velocity);
 }
 
 void Visualizer::update() {
@@ -500,9 +620,9 @@ void Visualizer::update() {
     update_brush_preview(melt_mode_ && !ImGui::GetIO().WantCaptureMouse,
                          world_pos, brush_radius_, mode);
 
-    if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && melt_mode_) {
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && melt_mode_ &&
+        !ImGui::GetIO().WantCaptureMouse) {
         polyscope::options::doDefaultMouseInteraction = false;
-        auto grid = simulation_.latest()->grid.temperature;
 
         if (world_pos.isHit) {
             const Eigen::Vector3f center(world_pos.position.x,
