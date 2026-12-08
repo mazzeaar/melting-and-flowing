@@ -118,9 +118,6 @@ void Visualizer::draw_simple_controls() {
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.45f);
         ImGui::TextUnformatted("Melting & Flowing");
         ImGui::PopFont();
-        ImGui::PushStyleColor(ImGuiCol_Text, muted_text);
-        ImGui::TextUnformatted("Heat it, watch it flow.");
-        ImGui::PopStyleColor();
         ImGui::Spacing();
 
         // Playback
