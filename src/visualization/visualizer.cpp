@@ -19,6 +19,7 @@
 
 #include "core/exception.hpp"
 #include "glm/ext/vector_float2.hpp"
+#include "material_presets.hpp"
 #include "polyscope/messages.h"
 #include "polyscope/options.h"
 #include "polyscope/pick.h"
@@ -103,6 +104,81 @@ auto sample_cells(const Grid::Config& cfg, const auto& values,
     return out;
 }
 
+// Trilinear interpolation between the centers of liquid cells only. The
+// reconstructed surface sits at the liquid/air boundary, and air cells hold the
+// room temperature, which would tint the whole surface.
+auto sample_liquid_cells(const Grid::Config& cfg, const Eigen::VectorXf& values,
+                         const Eigen::VectorXi& state,
+                         const Eigen::MatrixXf& points) -> std::vector<float> {
+    const Eigen::Vector3f min = cfg.min_corner();
+    const Eigen::Vector3f h = cfg.cell_size();
+    const Eigen::Vector3i ext = cfg.extents();
+    const auto inside = [&](const Eigen::Vector3i& c) {
+        return (c.array() >= 0).all() && (c.array() < ext.array()).all();
+    };
+
+    std::vector<float> out(static_cast<std::size_t>(points.rows()));
+    for (Eigen::Index p = 0; p < points.rows(); ++p) {
+        const Eigen::Vector3f point = points.row(p).transpose();
+        // Continuous index relative to cell centers.
+        const Eigen::Vector3f x =
+            (point - min).cwiseQuotient(h) - Eigen::Vector3f::Constant(0.5f);
+        const Eigen::Vector3i base = x.array().floor().cast<int>().matrix();
+        const Eigen::Vector3f f = x - base.cast<float>();
+
+        float sum = 0.f;
+        float weight = 0.f;
+        for (int dz = 0; dz < 2; ++dz) {
+            for (int dy = 0; dy < 2; ++dy) {
+                for (int dx = 0; dx < 2; ++dx) {
+                    const Eigen::Vector3i c = base + Eigen::Vector3i(dx, dy, dz);
+                    if (!inside(c)) continue;
+                    const auto cell = cfg.cell(c.x(), c.y(), c.z());
+                    if (!boundary::is_liquid(state[cell])) continue;
+                    const float w = (dx ? f.x() : 1.f - f.x()) *
+                                    (dy ? f.y() : 1.f - f.y()) *
+                                    (dz ? f.z() : 1.f - f.z());
+                    sum += w * values[cell];
+                    weight += w;
+                }
+            }
+        }
+
+        // No liquid in the stencil: average the liquid neighbours of the
+        // containing cell, else fall back to the containing cell itself.
+        if (weight <= 1e-6f) {
+            const Eigen::Vector3i own = (point - min)
+                                            .cwiseQuotient(h)
+                                            .array()
+                                            .floor()
+                                            .cast<int>()
+                                            .matrix()
+                                            .cwiseMax(0)
+                                            .cwiseMin(ext - Eigen::Vector3i::Ones());
+            sum = 0.f;
+            weight = 0.f;
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const Eigen::Vector3i c = own + Eigen::Vector3i(dx, dy, dz);
+                        if (!inside(c)) continue;
+                        const auto cell = cfg.cell(c.x(), c.y(), c.z());
+                        if (!boundary::is_liquid(state[cell])) continue;
+                        sum += values[cell];
+                        weight += 1.f;
+                    }
+                }
+            }
+            if (weight == 0.f) {
+                sum = values[cfg.cell(own.x(), own.y(), own.z())];
+                weight = 1.f;
+            }
+        }
+        out[static_cast<std::size_t>(p)] = sum / weight;
+    }
+    return out;
+}
+
 // updateData() keeps the old color range, so it is set explicitly from the
 // current data. Widened to at least 1 K so a uniform field still maps cleanly.
 auto temperature_range(const Eigen::VectorXf& temperature)
@@ -122,8 +198,26 @@ auto pick_scene_under_mouse() -> polyscope::PickResult {
     return polyscope::pickAtScreenCoords(glm::vec2(mouse_pos.x, mouse_pos.y));
 }
 
+// Simple View tints the "approach" brush by how hot it is relative to the room:
+// warmer is red, colder is blue, equal is grey.
+auto brush_color(BrushMode mode, bool simple, float brush_kelvin,
+                 float room_kelvin) -> glm::vec3 {
+    const glm::vec3 hot{0.9f, 0.25f, 0.15f};
+    const glm::vec3 cold{0.2f, 0.45f, 0.95f};
+    const glm::vec3 neutral{0.7f, 0.7f, 0.7f};
+    switch (mode) {
+    case BrushMode::Increase: return hot;
+    case BrushMode::Decrease: return cold;
+    case BrushMode::Stabilize: break;
+    }
+    if (!simple) return neutral;
+    const float x = std::clamp((brush_kelvin - room_kelvin) / 50.f, -1.f, 1.f);
+    return x >= 0.f ? neutral + x * (hot - neutral)
+                    : neutral - x * (cold - neutral);
+}
+
 void update_brush_preview(bool visible, const polyscope::PickResult& hit,
-                          float radius, BrushMode mode) {
+                          float radius, glm::vec3 color) {
     if (!visible || !hit.isHit) {
         if (polyscope::hasPointCloud("Brush")) {
             polyscope::getPointCloud("Brush")->setEnabled(false);
@@ -137,11 +231,7 @@ void update_brush_preview(bool visible, const polyscope::PickResult& hit,
                       : polyscope::registerPointCloud("Brush", center);
     brush->updatePointPositions(center);
     brush->setPointRadius(radius, false);
-    switch (mode) {
-    case BrushMode::Increase: brush->setPointColor({0.9f, 0.25f, 0.15f}); break;
-    case BrushMode::Decrease: brush->setPointColor({0.2f, 0.45f, 0.95f}); break;
-    case BrushMode::Stabilize: brush->setPointColor({0.7f, 0.7f, 0.7f}); break;
-    }
+    brush->setPointColor(color);
     brush->setTransparency(0.35f);
     brush->setEnabled(true);
 }
@@ -171,6 +261,16 @@ Visualizer::~Visualizer() {
 void Visualizer::init() {
     polyscope::options::giveFocusOnShow = true;
     polyscope::init();
+
+    scene_defaults_ = {
+        .background = polyscope::view::bgColor,
+        .ground_mode = polyscope::options::groundPlaneMode,
+        .ground_height_mode = polyscope::options::groundPlaneHeightMode,
+        .ground_height = polyscope::options::groundPlaneHeight,
+        .shadow_darkness = polyscope::options::shadowDarkness,
+    };
+    if (view_mode_ == ViewMode::Simple) apply_preset(preset_);
+    apply_view_style();
 
     load_mesh(mesh_path_);
 
@@ -212,10 +312,21 @@ void Visualizer::load_mesh(std::filesystem::path file) {
 }
 
 void Visualizer::callback() {
+    // The mode at frame start decides the UI; polyscope already opened (or
+    // skipped) its user window for it, so a switch only applies next frame.
+    const ViewMode mode = view_mode_;
+
     // Poll only: these calls never wait for a timestep or mesh to finish.
     update();
-    draw_controls();
-    grid_stats_.draw(simulation_);
+    draw_mode_switch();
+    if (mode == ViewMode::Simple) {
+        draw_simple_controls();
+    } else {
+        draw_controls();
+        grid_stats_.draw(simulation_);
+    }
+
+    if (view_mode_ != mode) apply_view_style();
 }
 
 void Visualizer::draw_advanced_settings(bool& settings_changed, bool& mesh_changed,
@@ -355,7 +466,6 @@ void Visualizer::draw_controls() {
     bool settings_changed = false;
     bool mesh_changed = false;
     std::optional<float> temperature_edit;
-    auto& solver = settings.solver;
     auto& physics = settings.physics;
     auto& init = settings.initialization;
 
@@ -457,6 +567,21 @@ void Visualizer::draw_controls() {
         reset();
     }
 
+    commit_settings(settings_changed, mesh_changed, temperature_edit);
+
+    if (const auto range = material_temperature_c()) {
+        ImGui::Text("Current material: %.1f .. %.1f C", range->first,
+                    range->second);
+    }
+}
+
+void Visualizer::commit_settings(bool settings_changed, bool mesh_changed,
+                                 std::optional<float> temperature_edit) {
+    const auto& settings = settings_;
+    auto& solver = settings_.solver;
+    auto& physics = settings_.physics;
+    auto& init = settings_.initialization;
+
     // Maintain invariants.
     solver.dt = std::max(solver.dt, 1e-7f);
     solver.cfl = std::max(solver.cfl, 1e-4f);
@@ -497,20 +622,21 @@ void Visualizer::draw_controls() {
         mesh_builder_.request(snapshot_, resolution_upfactor, radius_factor,
                               marker_stride);
     }
-    if (snapshot_) {
-        const auto& grid = snapshot_->grid;
-        float minimum = std::numeric_limits<float>::infinity();
-        float maximum = -minimum;
-        for (Eigen::Index r = 0; r < grid.temperature.size(); ++r) {
-            if (!boundary::is_liquid(grid.cell_state[r])) continue;
-            minimum = std::min(minimum, grid.temperature[r]);
-            maximum = std::max(maximum, grid.temperature[r]);
-        }
-        if (std::isfinite(minimum)) {
-            ImGui::Text("Current material: %.1f .. %.1f C", minimum - 273.15f,
-                        maximum - 273.15f);
-        }
+}
+
+auto Visualizer::material_temperature_c() const
+    -> std::optional<std::pair<float, float>> {
+    if (!snapshot_) return std::nullopt;
+    const auto& grid = snapshot_->grid;
+    float minimum = std::numeric_limits<float>::infinity();
+    float maximum = -minimum;
+    for (Eigen::Index r = 0; r < grid.temperature.size(); ++r) {
+        if (!boundary::is_liquid(grid.cell_state[r])) continue;
+        minimum = std::min(minimum, grid.temperature[r]);
+        maximum = std::max(maximum, grid.temperature[r]);
     }
+    if (!std::isfinite(minimum)) return std::nullopt;
+    return std::pair{minimum - kelvin_offset, maximum - kelvin_offset};
 }
 
 void Visualizer::update_particles() {
@@ -577,6 +703,16 @@ void Visualizer::update_mesh() {
         temperature->setColorMap("coolwarm");
         temperature->setEnabled(true);
     }
+
+    // Simple View coloring: the preset tint at the local material temperature.
+    const auto& preset = material_presets[preset_];
+    const auto material_temperature = sample_liquid_cells(
+        grid.config, grid.temperature, grid.cell_state, vertices);
+    std::vector<glm::vec3> appearance(material_temperature.size());
+    for (std::size_t p = 0; p < appearance.size(); ++p) {
+        appearance[p] = preset.color(material_temperature[p]);
+    }
+    surface->addVertexColorQuantity("Appearance", appearance);
     add_scalar("Pressure", grid.pressure, polyscope::DataType::SYMMETRIC);
     add_scalar("Viscosity", grid.viscosity);
     add_scalar("Cell State", grid.cell_state, polyscope::DataType::CATEGORICAL);
@@ -603,25 +739,42 @@ void Visualizer::update_mesh() {
 }
 
 void Visualizer::update() {
-    // Pick once per frame in melt mode: used for the hover preview and for
-    // painting.
-    polyscope::PickResult world_pos;
-    if (melt_mode_) world_pos = pick_scene_under_mouse();
+    // The Simple View always has the brush; Advanced has the checkbox.
+    const bool simple = view_mode_ == ViewMode::Simple;
+    const bool brush_enabled = simple || melt_mode_;
+    const bool mouse_free = !ImGui::GetIO().WantCaptureMouse;
+    const bool mouse_down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
 
-    BrushMode mode = BrushMode::Increase;
+    // Pick once per frame with the brush on: used for the hover preview and
+    // for painting.
+    polyscope::PickResult world_pos;
+    if (brush_enabled) world_pos = pick_scene_under_mouse();
+
+    // Advanced: drag heats, Alt cools, Shift approaches the target.
+    // Simple: drag approaches the brush temperature, Alt cools, Shift heats.
+    BrushMode mode = simple ? BrushMode::Stabilize : BrushMode::Increase;
     if (ImGui::IsKeyDown(ImGuiKey_LeftAlt)) {
         mode = BrushMode::Decrease;
     } else if (ImGui::IsKeyDown(ImGuiKey_LeftShift)) {
-        mode = BrushMode::Stabilize;
-    } else {
-        mode = BrushMode::Increase;
+        mode = simple ? BrushMode::Increase : BrushMode::Stabilize;
     }
 
-    update_brush_preview(melt_mode_ && !ImGui::GetIO().WantCaptureMouse,
-                         world_pos, brush_radius_, mode);
+    // Simple View: a drag paints only if it started on the object; a drag
+    // started on the background rotates the camera.
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        brush_drag_ = mouse_free && world_pos.isHit;
+    }
+    if (!mouse_down) brush_drag_ = false;
+    const bool painting =
+        mouse_down && brush_enabled && mouse_free && (!simple || brush_drag_);
 
-    if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && melt_mode_ &&
-        !ImGui::GetIO().WantCaptureMouse) {
+    update_brush_preview(
+        brush_enabled && mouse_free && (!mouse_down || painting), world_pos,
+        brush_radius_,
+        brush_color(mode, simple, base_temperature_kelvin,
+                    settings_.physics.environment_temperature));
+
+    if (painting) {
         polyscope::options::doDefaultMouseInteraction = false;
 
         if (world_pos.isHit) {
@@ -656,6 +809,7 @@ void Visualizer::update() {
         }
         update_grid(rebuild);
         update_particles();
+        style_structures();
         if (rebuild) polyscope::view::resetCameraToHomeView();
         mesh_builder_.request(snapshot_, resolution_upfactor, radius_factor,
                               marker_stride);
@@ -667,6 +821,7 @@ void Visualizer::update() {
     if (mesh && mesh->generation == generation_ && mesh != mesh_snapshot_) {
         mesh_snapshot_ = std::move(mesh);
         update_mesh();
+        style_structures();
     }
 }
 
