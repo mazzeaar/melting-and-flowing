@@ -105,6 +105,10 @@ struct Solver {
     // u_new = u2 - (dt / rho) * ∇p
     void project_velocity(Config cfg);
 
+    // Step 4.0: Velocity extrapolation
+    // Propagate liquid velocities into surrounding air
+    void extrapolate_velocity(Config cfg);
+
     // Step 4.1: project particles to cell state
     void project_particles(Config cfg);
 
