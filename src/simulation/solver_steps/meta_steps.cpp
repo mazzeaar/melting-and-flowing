@@ -152,6 +152,11 @@ void Solver::single_step(Solver::Config cfg) {
     enforce_velocity_boundaries(cfg.grid);
     benchmark.tock_cfl("project_velocity");
 
+    benchmark.tick_cfl("extrapolate_velocity");
+    extrapolate_velocity(cfg);
+    enforce_velocity_boundaries(cfg.grid);
+    benchmark.tock_cfl("extrapolate_velocity");
+
     benchmark.tick_cfl("advect_temperature");
     cfl_substep(cfg, [&](auto subcfg) { advect_temperature(subcfg); });
     benchmark.tock_cfl("advect_temperature");
@@ -175,6 +180,11 @@ void Solver::single_step(Solver::Config cfg) {
         cfg.grid, cfg.physics.environment_temperature);
     enforce_velocity_boundaries(cfg.grid);
     benchmark.tock_cfl("classify_cells");
+
+    benchmark.tick_cfl("extrapolate_velocity_2");
+    extrapolate_velocity(cfg);
+    enforce_velocity_boundaries(cfg.grid);
+    benchmark.tock_cfl("extrapolate_velocity_2");
 
     benchmark.end_step(substeps);
 }
